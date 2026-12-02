@@ -9,10 +9,10 @@ Powered by **Agno + Google Gemini** (gratuito).
 ## ✨ Funcionalidades
 
 - Upload de múltiplos PDFs simultâneos
-- Detecção automática do tipo de documento (NF-e, boleto, extrato, balancete, folha de pagamento, etc.)
+- Detecção automática do tipo de documento (borderô, extrato bancário, NF-e, boleto, balancete, folha de pagamento, etc.)
 - Extração inteligente de dados com LLM Google Gemini
-- **Múltiplos Formatos de Saída Contábil (Compatíveis com Alterdata):**
-  - **📁 TXT Layout Contábil (.txt):** Arquivo delimitado por vírgulas e aspas duplas (`"","DEBITO","CREDITO","DATA","VALOR","","HISTORICO",""`), pronto para importação contábil direta.
+- **Múltiplos Formatos de Saída Contábil (Compatíveis com Alterdata / C3):**
+  - **📁 TXT Layout Contábil (.txt):** Arquivo delimitado por ponto e vírgula (`filial;data;conta_debito;conta_credito;valor;historico;numero_documento;cliente`), pronto para importação contábil direta sem planilha intermediária.
   - **📑 Planilha Alterdata (.xlsm):** Modelo de Importação Personalizada com estrutura de lançamentos
   - **📊 Excel Analítico (.xlsx):** Planilha detalhada com todos os dados brutos extraídos
   - **📄 Espelho de Conferência (.pdf):** Relatório executivo para auditoria contábil e conferência física/digital

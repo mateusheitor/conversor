@@ -894,6 +894,7 @@ with tab_processar:
         <div class="pills-group">
           <span class="pill">📄 NF-e / NFS-e</span>
           <span class="pill">📑 Extrato Bancário PDF</span>
+          <span class="pill">🏦 Borderô / Duplicatas PDF</span>
           <span class="pill">🧾 Boleto Bancário</span>
           <span class="pill">📊 Balancete</span>
           <span class="pill">👥 Folha de Pagamento</span>
@@ -922,7 +923,8 @@ with tab_processar:
 
     campos_preset = {
         "🤖 Automático (Detecção Inteligente)": [],
-        "Extrato Bancário (OFX/CSV/PDF)": ["data", "descricao", "valor", "tipo_lancamento", "saldo", "conta_debito", "conta_credito"],
+        "Borderô / Desconto de Recebíveis (PDF)": ["filial", "data", "conta_debito", "conta_credito", "valor", "historico", "numero_documento", "cliente", "cpf_cnpj"],
+        "Extrato Bancário (OFX/CSV/PDF)": ["filial", "data", "historico", "valor", "tipo_lancamento", "saldo", "conta_debito", "conta_credito", "numero_documento", "cliente"],
         "Nota Fiscal (NF-e)": ["numero_nf", "data_emissao", "emitente_cnpj", "emitente_nome", "destinatario_cnpj", "valor_total", "valor_icms", "cfop"],
         "Boleto Bancário": ["beneficiario", "pagador", "valor", "vencimento", "nosso_numero", "banco"],
         "Balancete": ["conta", "descricao", "saldo_anterior", "debitos", "creditos", "saldo_atual"],
@@ -1416,7 +1418,7 @@ with tab_amarracoes:
     with st.expander("💡 Dica de Especialista: Como montar amarrações de alta precisão"):
         st.markdown("""
         - **Evite palavras genéricas demais:** Padrões como `PAGTO` ou `PIX` podem casar com transações não correlatas.
-        - **Prefira palavras identificadoras de credores/despesas:** `SABESP`, `VIVO`, `ENEL`, `ALUGUEL SALA`, `FGTS`, `DARF`.
+        - **Prefira palavras identificadoras ou CPF/CNPJ (para Borderôs):** `SABESP`, `VIVO`, `ENEL`, `ALUGUEL SALA`, `FGTS`, `DARF` ou o `CPF/CNPJ` do cliente/sacado.
         - **A IA atua na "zona amarela":** Lançamentos que não casarem com nenhuma regra cadastrada serão analisados de forma contextual pelo modelo Gemini.
         """)
 

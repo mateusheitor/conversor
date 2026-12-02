@@ -237,6 +237,9 @@ def identificar_tipo_documento(texto_pdf: str) -> str:
     texto_lower = texto_pdf.lower()
 
     tipos = {
+        "bordero": ["borderô", "bordero", "desconto de recebíveis", "desconto de recebiveis",
+                    "duplicatas", "consulta empréstimos", "extrato de movimentações do título",
+                    "nro doc", "nosso nro", "valor liberado", "saldo parcela"],
         "extrato_bancario": ["extrato", "saldo", "débito", "crédito", "agência", "conta corrente",
                               "arquivo ofx", "arquivo csv bancário", "stmttrn", "trnamt"],
         "nota_fiscal": ["nota fiscal", "nf-e", "chave de acesso", "cfop", "icms", "cnpj emitente"],
@@ -257,8 +260,10 @@ def identificar_tipo_documento(texto_pdf: str) -> str:
             tipo_detectado = tipo
 
     campos_esperados = {
-        "extrato_bancario": ["data", "descricao", "valor", "tipo_lancamento", "saldo",
-                             "conta_debito", "conta_credito", "historico"],
+        "bordero": ["filial", "data", "conta_debito", "conta_credito", "valor",
+                    "historico", "numero_documento", "cliente", "cpf_cnpj"],
+        "extrato_bancario": ["filial", "data", "descricao", "valor", "tipo_lancamento", "saldo",
+                             "conta_debito", "conta_credito", "historico", "numero_documento", "cliente"],
         "nota_fiscal": ["numero_nf", "data_emissao", "emitente_cnpj", "emitente_nome",
                         "destinatario_cnpj", "destinatario_nome", "valor_total", "valor_icms", "cfop"],
         "boleto": ["beneficiario", "pagador", "valor", "vencimento", "nosso_numero", "linha_digitavel", "banco"],
@@ -277,15 +282,59 @@ def identificar_tipo_documento(texto_pdf: str) -> str:
     }, ensure_ascii=False)
 
 
+def _parse_valor_monetario(val_raw) -> float:
+    """Converte string ou número monetário (BR ou US) para float sem perder decimais."""
+    if isinstance(val_raw, (int, float)):
+        return float(val_raw)
+    s = re.sub(r"[R$\s]", "", str(val_raw or "0")).strip()
+    if not s:
+        return 0.0
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except ValueError:
+        return 0.0
+
+
+def _formatar_data_txt(data_str: str) -> str:
+    """Converte data DD/MM/AAAA ou YYYY-MM-DD para DD/MM/AA (padrão C3/Alterdata)."""
+    s = str(data_str or "").strip()
+    m_iso = re.match(r"^(\d{4})[/\-\.](\d{2})[/\-\.](\d{2})$", s)
+    if m_iso:
+        return f"{m_iso.group(3)}/{m_iso.group(2)}/{m_iso.group(1)[2:]}"
+    m_br4 = re.match(r"^(\d{2})[/\-\.](\d{2})[/\-\.](\d{4})$", s)
+    if m_br4:
+        return f"{m_br4.group(1)}/{m_br4.group(2)}/{m_br4.group(3)[2:]}"
+    m_br2 = re.match(r"^(\d{2})[/\-\.](\d{2})[/\-\.](\d{2})$", s)
+    if m_br2:
+        return f"{m_br2.group(1)}/{m_br2.group(2)}/{m_br2.group(3)}"
+    return s
+
+
+def _limpar_campo_txt(valor: str) -> str:
+    """Remove quebras de linha e ponto e vírgula que quebrariam o layout delimitado por ';'."""
+    return re.sub(r"[\r\n;]+", " ", str(valor or "")).strip()
+
+
 def normalizar_dados_alterdata(dados: list) -> list:
     """
     Normaliza os dados extraídos para a estrutura contábil:
-    Data, Conta Débito, Conta Crédito, Valor, Cód. Histórico, Complemento, Documento, Centro de Custo
+    Filial, Data, Conta Débito, Conta Crédito, Valor, Cód. Histórico, Histórico do Banco,
+    Documento, Cliente, Centro de Custo.
+    Preserva o histórico original do banco sem alterações.
     """
     dados_alterdata = []
     for r in dados:
-        data = (r.get("data") or r.get("data_emissao") or r.get("data_lancamento")
-                or r.get("vencimento") or "")
+        filial = str(r.get("filial") or r.get("Filial") or "1").strip() or "1"
+
+        data = (r.get("data") or r.get("data_liberacao") or r.get("data_emissao")
+                or r.get("data_lancamento") or r.get("vencimento") or "")
         data = str(data).strip()
         m_data_iso = re.search(r"(\d{4})[/\-\.](\d{2})[/\-\.](\d{2})", data)
         if m_data_iso:
@@ -295,34 +344,35 @@ def normalizar_dados_alterdata(dados: list) -> list:
             if m_data:
                 data = f"{m_data.group(1)}/{m_data.group(2)}/{m_data.group(3)}"
 
-        val_raw = (r.get("valor") or r.get("valor_total") or r.get("valor_liquido")
-                   or r.get("saldo") or "0")
-        val_limpo = re.sub(r"[R$\s]", "", str(val_raw)).replace(".", "").replace(",", ".")
-        try:
-            valor = float(val_limpo)
-        except ValueError:
-            try:
-                valor = float(str(val_raw).replace(",", "."))
-            except ValueError:
-                valor = 0.0
+        val_raw = (r.get("valor") or r.get("saldo_parcela") or r.get("valor_total")
+                   or r.get("valor_liquido") or r.get("saldo") or "0")
+        valor = _parse_valor_monetario(val_raw)
 
-        doc = (r.get("numero_nf") or r.get("numero") or r.get("nosso_numero")
-               or r.get("documento") or "")
-        historico = (r.get("descricao") or r.get("emitente_nome") or r.get("beneficiario")
-                     or r.get("pagador") or r.get("historico") or "LANCAMENTO VIA IA")
+        doc = (r.get("numero_documento") or r.get("nro_doc") or r.get("numero_nf")
+               or r.get("numero") or r.get("nosso_numero") or r.get("documento")
+               or r.get("Documento") or "")
+
+        # Preserva exatamente o histórico/descrição original do banco sem inventar texto
+        historico = (r.get("historico") or r.get("descricao")
+                     or r.get("Historico_Complementar") or "")
         debito   = str(r.get("conta_debito") or r.get("Conta_Debito") or "").strip()
         credito  = str(r.get("conta_credito") or r.get("Conta_Credito") or "").strip()
-        cod_hist = str(r.get("cod_historico") or "").strip()
-        cc       = str(r.get("centro_custo") or "").strip()
+        cod_hist = str(r.get("cod_historico") or r.get("Cod_Historico") or "").strip()
+        cliente  = (r.get("cliente") or r.get("Cliente") or r.get("sacado")
+                    or r.get("empresa") or r.get("pagador")
+                    or r.get("destinatario_nome") or r.get("emitente_nome") or "")
+        cc       = str(r.get("centro_custo") or r.get("Centro_Custo") or "").strip()
 
         dados_alterdata.append({
+            "Filial": filial,
             "Data": data,
             "Conta_Debito": debito,
             "Conta_Credito": credito,
             "Valor": valor,
             "Cod_Historico": cod_hist,
-            "Historico_Complementar": str(historico).upper()[:200],
-            "Documento": str(doc).strip(),
+            "Historico_Complementar": _limpar_campo_txt(historico),
+            "Documento": _limpar_campo_txt(doc),
+            "Cliente": _limpar_campo_txt(cliente),
             "Centro_Custo": cc,
         })
     return dados_alterdata
@@ -331,8 +381,8 @@ def normalizar_dados_alterdata(dados: list) -> list:
 def _aplicar_amarracoes(dados: list, amarracoes: list) -> list:
     """
     Aplica as regras de amarração (classificação) aos dados extraídos.
-    Para cada registro, verifica se o histórico/descrição contém algum padrão cadastrado
-    e preenche conta_debito/conta_credito quando estiverem em branco.
+    Suporta correspondência por texto no histórico/descrição ou por CPF/CNPJ normalizado,
+    preenchendo conta_debito, conta_credito e (opcionalmente) cliente quando em branco.
     """
     if not amarracoes:
         return dados
@@ -342,18 +392,25 @@ def _aplicar_amarracoes(dados: list, amarracoes: list) -> list:
         novo = dict(d)
         historico = str(d.get("descricao") or d.get("historico") or
                         d.get("Historico_Complementar") or "").upper()
+        cpf_cnpj_doc = re.sub(r"\D", "", str(d.get("cpf_cnpj") or d.get("cnpj") or "")).lstrip("0")
 
         deb_vazio  = not str(d.get("conta_debito") or d.get("Conta_Debito") or "").strip()
         cred_vazio = not str(d.get("conta_credito") or d.get("Conta_Credito") or "").strip()
+        cli_vazio  = not str(d.get("cliente") or d.get("Cliente") or "").strip()
 
-        if deb_vazio or cred_vazio:
+        if deb_vazio or cred_vazio or cli_vazio:
             for regra in amarracoes:
-                padrao = str(regra.get("padrao", "")).upper()
-                if padrao and padrao in historico:
-                    if deb_vazio:
+                padrao = str(regra.get("padrao", "")).upper().strip()
+                padrao_digits = re.sub(r"\D", "", padrao).lstrip("0")
+                match_texto = bool(padrao and padrao in historico)
+                match_doc = bool(padrao_digits and cpf_cnpj_doc and padrao_digits == cpf_cnpj_doc)
+                if match_texto or match_doc:
+                    if deb_vazio and regra.get("conta_debito"):
                         novo["conta_debito"] = regra.get("conta_debito", "")
-                    if cred_vazio:
+                    if cred_vazio and regra.get("conta_credito"):
                         novo["conta_credito"] = regra.get("conta_credito", "")
+                    if cli_vazio and regra.get("cliente"):
+                        novo["cliente"] = regra.get("cliente", "")
                     break
 
         resultados.append(novo)
@@ -362,34 +419,32 @@ def _aplicar_amarracoes(dados: list, amarracoes: list) -> list:
 
 def gerar_txt_alterdata(dados_alterdata: list, caminho_saida: str) -> str:
     """
-    Gera arquivo TXT de importação contábil no formato:
-    "","CONTA_DEBITO","CONTA_CREDITO","DATA","VALOR","COD_HISTORICO","HISTORICO",""
+    Gera arquivo TXT de importação contábil no padrão C3 / Alterdata, separado por ';':
+    filial;data;conta_debito;conta_credito;valor;historico;numero_documento;cliente
     Exemplo:
-    "","30721","10028","05/01/2026","7500,00","","TRANSFERENCIA - 05 01 14 18 SANTOS C VAREJISTA LTDA",""
+    1;28/10/25;1;34275;9741.13;611;513.3;WF Vinhos LTDA
     """
     Path(caminho_saida).parent.mkdir(parents=True, exist_ok=True)
     with open(caminho_saida, "w", encoding="latin-1", errors="replace", newline="") as f:
-        writer = csv.writer(f, delimiter=",", quoting=csv.QUOTE_ALL, lineterminator="\r\n")
         for d in dados_alterdata:
-            val_str = f"{abs(float(d['Valor'])):.2f}".replace(".", ",")
-            data_str = str(d.get("Data", "")).strip()
-            debito = str(d.get("Conta_Debito", "")).strip()
-            credito = str(d.get("Conta_Credito", "")).strip()
-            cod_hist = str(d.get("Cod_Historico", "")).strip()
-            if cod_hist == "1":
-                cod_hist = ""
-            historico = str(d.get("Historico_Complementar", "")).strip()
+            filial = _limpar_campo_txt(d.get("Filial") or "1") or "1"
+            data_str = _formatar_data_txt(str(d.get("Data", "")).strip())
+            debito = _limpar_campo_txt(d.get("Conta_Debito", ""))
+            credito = _limpar_campo_txt(d.get("Conta_Credito", ""))
+            val_str = f"{abs(float(d['Valor'])):.2f}"
+            cod_hist = _limpar_campo_txt(d.get("Cod_Historico", ""))
+            hist_banco = _limpar_campo_txt(d.get("Historico_Complementar", ""))
+            historico = cod_hist or hist_banco
+            doc = _limpar_campo_txt(d.get("Documento", ""))
+            cliente = _limpar_campo_txt(d.get("Cliente", ""))
 
-            writer.writerow([
-                "",
-                debito,
-                credito,
-                data_str,
-                val_str,
-                cod_hist,
-                historico,
-                "",
-            ])
+            campos = [filial, data_str, debito, credito, val_str, historico]
+            if cliente:
+                campos.extend([doc, cliente])
+            elif doc:
+                campos.append(doc)
+
+            f.write(";".join(campos) + "\r\n")
     return caminho_saida
 
 
@@ -399,8 +454,8 @@ def gerar_xlsm_alterdata(dados_alterdata: list, caminho_saida: str) -> str:
     ws = wb.active
     ws.title = "Importacao Alterdata"
 
-    headers = ["Data", "Conta Débito", "Conta Crédito", "Valor",
-               "Cód. Histórico", "Histórico Complementar", "Documento", "Centro de Custo"]
+    headers = ["Filial", "Data", "Conta Débito", "Conta Crédito", "Valor",
+               "Cód. Histórico", "Histórico", "Documento", "Cliente", "Centro de Custo"]
 
     fonte_cab = Font(name="Calibri", bold=True, color="FFFFFF", size=11)
     fill_cab  = PatternFill("solid", fgColor="1B365D")
@@ -420,12 +475,13 @@ def gerar_xlsm_alterdata(dados_alterdata: list, caminho_saida: str) -> str:
     ws.row_dimensions[1].height = 26
 
     for r_idx, d in enumerate(dados_alterdata, 2):
-        row_vals = [d["Data"], d["Conta_Debito"], d["Conta_Credito"], d["Valor"],
-                    d["Cod_Historico"], d["Historico_Complementar"], d["Documento"], d["Centro_Custo"]]
+        row_vals = [d.get("Filial", "1"), d["Data"], d["Conta_Debito"], d["Conta_Credito"], d["Valor"],
+                    d["Cod_Historico"], d["Historico_Complementar"], d["Documento"],
+                    d.get("Cliente", ""), d["Centro_Custo"]]
         for col_idx, val in enumerate(row_vals, 1):
             cell = ws.cell(row=r_idx, column=col_idx, value=val)
             cell.border = borda
-            if col_idx == 4:
+            if col_idx == 5:
                 cell.number_format = "#,##0.00"
                 cell.alignment = Alignment(horizontal="right", vertical="center")
             else:
@@ -482,7 +538,7 @@ def gerar_pdf_relatorio(dados: list, caminho_saida: str, titulo: str = "Espelho 
             v = d.get(c, "")
             if "valor" in c.lower() or "saldo" in c.lower():
                 try:
-                    vf = float(re.sub(r"[R$\s]", "", str(v)).replace(".", "").replace(",", "."))
+                    vf = _parse_valor_monetario(v)
                     total_valor += vf
                     v = f"R$ {vf:,.2f}"
                 except Exception:
@@ -608,7 +664,7 @@ def salvar_excel(dados_json: str, caminho_saida: str, titulo_planilha: str = "Da
             for r in dados:
                 v = r.get(col, "")
                 try:
-                    vals.append(float(re.sub(r"[R$\s\.]", "", str(v)).replace(",", ".")))
+                    vals.append(_parse_valor_monetario(v))
                 except (ValueError, AttributeError):
                     pass
             if vals and len(vals) == len(dados):
@@ -710,19 +766,22 @@ Sua missão é:
 2. Identificar o tipo de documento usando `identificar_tipo_documento`
 3. Analisar o conteúdo com inteligência e precisão
 4. Estruturar os dados em formato JSON (lista de dicionários)
-   - Para extratos bancários: inclua SEMPRE os campos: data, descricao, valor, tipo_lancamento, saldo, conta_debito, conta_credito
+   - Para extratos bancários: inclua SEMPRE os campos: filial, data, historico, valor, tipo_lancamento, saldo, conta_debito, conta_credito, numero_documento, cliente
+   - Para borderôs (desconto de recebíveis / duplicatas): inclua SEMPRE os campos: filial, data (usar Data da Liberação), conta_debito, conta_credito, valor, cod_historico (ou historico), numero_documento (Nro Doc), cliente, cpf_cnpj
 5. Aplicar as regras de classificação se fornecidas
-6. Salvar o resultado em Excel usando `salvar_excel`
+6. Salvar o resultado em Excel e TXT (padrão C3/Alterdata separado por ';') usando `salvar_excel`
 
 {campos_instrucao}
 
 {amarracoes_instrucao}
 
 REGRAS IMPORTANTES:
-- Normalize valores monetários: "R$ 1.234,56" → "1234.56"
-- Datas no formato DD/MM/AAAA
-- CNPJs e CPFs preservam a formatação original
-- Para extratos: crie UMA LINHA POR LANÇAMENTO
+- Normalize valores monetários: "R$ 1.234,56" → "1234.56" (ponto decimal)
+- Datas no formato DD/MM/AAAA (o gerador TXT converte para DD/MM/AA automaticamente)
+- Filial padrão: "1" quando não especificada no documento
+- PRESERVE EXATAMENTE o histórico original do banco/documento no campo `historico` (não resuma, não altere e não invente texto como "LANCAMENTO VIA IA")
+- CNPJs e CPFs preservam os dígitos originais
+- Para extratos e borderôs: crie UMA LINHA POR LANÇAMENTO/PARCELA
 - Se não encontrar um campo, use string vazia "" — nunca invente dados
 - O JSON para `salvar_excel` deve ser uma lista de dicionários válida
 - NUNCA envolva o JSON em blocos markdown
