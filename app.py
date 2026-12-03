@@ -756,6 +756,90 @@ def _contar_registros(resposta_str: str) -> int:
     return max(len(matches), 1) if matches else 1
 
 
+def _importar_regras_tabela(arquivo_tabela, debito_padrao: str = "1") -> list[dict]:
+    """
+    Lê uma tabela CSV ou XLSX de clientes/amarrações e retorna lista de regras.
+    Aceita cabeçalhos (cpf/cnpj/padrao, cliente/empresa, debito, credito/conta)
+    ou formato posicional de 3 colunas sem cabeçalho: (CPF/CNPJ, Cliente, Conta Crédito).
+    """
+    import csv as _csv
+    import openpyxl as _openpyxl
+
+    nome = arquivo_tabela.name.lower()
+    raw = arquivo_tabela.read()
+    linhas_brutas: list[list[str]] = []
+
+    if nome.endswith(".xlsx"):
+        wb = _openpyxl.load_workbook(io.BytesIO(raw), data_only=True)
+        ws = wb.active
+        for row in ws.iter_rows(values_only=True):
+            vals = [str(c).strip() if c is not None else "" for c in row]
+            if any(vals):
+                linhas_brutas.append(vals)
+    else:
+        texto = ""
+        for enc in ("utf-8-sig", "utf-8", "latin-1"):
+            try:
+                texto = raw.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if not texto:
+            return []
+        primeira = texto.splitlines()[0] if texto.splitlines() else ""
+        delim = ";" if primeira.count(";") >= primeira.count(",") else ","
+        reader = _csv.reader(io.StringIO(texto), delimiter=delim)
+        for row in reader:
+            vals = [c.strip() for c in row]
+            if any(vals):
+                linhas_brutas.append(vals)
+
+    if not linhas_brutas:
+        return []
+
+    cab = [c.lower() for c in linhas_brutas[0]]
+    tem_cab = any(
+        k in col
+        for col in cab
+        for k in ("cpf", "cnpj", "padrao", "padrão", "cliente", "empresa", "credito", "crédito", "conta", "debito", "débito")
+    )
+
+    idx_padrao, idx_cliente, idx_deb, idx_cred = 0, 1, None, 2
+    inicio = 0
+    if tem_cab:
+        inicio = 1
+        idx_padrao = idx_cliente = idx_deb = idx_cred = None
+        for i, col in enumerate(cab):
+            if idx_padrao is None and any(k in col for k in ("cpf", "cnpj", "padrao", "padrão", "texto")):
+                idx_padrao = i
+            elif idx_cliente is None and any(k in col for k in ("cliente", "empresa", "nome", "sacado")):
+                idx_cliente = i
+            elif idx_deb is None and any(k in col for k in ("debito", "débito", "deb")):
+                idx_deb = i
+            elif idx_cred is None and any(k in col for k in ("credito", "crédito", "cred", "conta")):
+                idx_cred = i
+        if idx_padrao is None:
+            idx_padrao = 0
+        if idx_cred is None:
+            idx_cred = 2 if len(cab) >= 3 else 1
+
+    regras = []
+    for row in linhas_brutas[inicio:]:
+        padrao = row[idx_padrao].strip() if idx_padrao is not None and idx_padrao < len(row) else ""
+        cliente = row[idx_cliente].strip() if idx_cliente is not None and idx_cliente < len(row) else ""
+        deb = row[idx_deb].strip() if idx_deb is not None and idx_deb < len(row) else debito_padrao.strip()
+        cred = row[idx_cred].strip() if idx_cred is not None and idx_cred < len(row) else ""
+        if not padrao or not cred:
+            continue
+        regras.append({
+            "padrao": padrao.upper(),
+            "conta_debito": deb or debito_padrao.strip(),
+            "conta_credito": cred,
+            "cliente": cliente,
+        })
+    return regras
+
+
 # ──────────────────────────────────────────────
 # ESTADO DA SESSÃO
 # ──────────────────────────────────────────────
@@ -1360,16 +1444,44 @@ with tab_amarracoes:
       </p>
     """, unsafe_allow_html=True)
 
-    st.markdown("<p style='font-weight:700;font-size:0.9rem;color:#f1f5f9;margin-bottom:10px;'>📋 Regras Ativas no Momento</p>", unsafe_allow_html=True)
+    col_hdr1, col_hdr2 = st.columns([3, 1])
+    with col_hdr1:
+        st.markdown(
+            f"<p style='font-weight:700;font-size:0.9rem;color:#f1f5f9;margin-bottom:10px;'>"
+            f"📋 Regras Ativas no Momento ({len(st.session_state.amarracoes)})</p>",
+            unsafe_allow_html=True,
+        )
+    with col_hdr2:
+        if st.session_state.amarracoes and st.button("🧹 Limpar todas", key="clear_all_rules", use_container_width=True):
+            st.session_state.amarracoes = []
+            st.rerun()
 
     if st.session_state.amarracoes:
-        for i, r in enumerate(st.session_state.amarracoes):
+        busca_regra = ""
+        if len(st.session_state.amarracoes) > 10:
+            busca_regra = st.text_input(
+                "Filtrar regras/clientes cadastrados",
+                placeholder="Digite CPF/CNPJ, palavra-chave ou nome do cliente...",
+                key="busca_regra_amarracao",
+            ).strip().upper()
+
+        regras_filtradas = [
+            (i, r)
+            for i, r in enumerate(st.session_state.amarracoes)
+            if not busca_regra
+            or busca_regra in r.get("padrao", "").upper()
+            or busca_regra in r.get("cliente", "").upper()
+            or busca_regra in r.get("conta_credito", "").upper()
+        ]
+        limite_exibicao = 40
+        for i, r in regras_filtradas[:limite_exibicao]:
             col_r1, col_r2, col_r3, col_r4 = st.columns([4, 2, 2, 1])
+            cliente_txt = f" · <span style='color:#93c5fd;font-weight:500;'>{r['cliente']}</span>" if r.get("cliente") else ""
             with col_r1:
                 st.markdown(f"""
                 <div class="rule-row">
-                  <span style="font-size:0.75rem;font-weight:700;color:#64748b;margin-right:8px;">TEXTO</span>
-                  <span style="color:#f8fafc;font-weight:700;">{r['padrao']}</span>
+                  <span style="font-size:0.75rem;font-weight:700;color:#64748b;margin-right:8px;">PADRÃO</span>
+                  <span style="color:#f8fafc;font-weight:700;">{r['padrao']}{cliente_txt}</span>
                 </div>
                 """, unsafe_allow_html=True)
             with col_r2:
@@ -1388,20 +1500,24 @@ with tab_amarracoes:
                 if st.button("🗑️", key=f"del_rule_{i}", help="Remover esta regra"):
                     st.session_state.amarracoes.pop(i)
                     st.rerun()
+        if len(regras_filtradas) > limite_exibicao:
+            st.caption(f"Exibindo {limite_exibicao} de {len(regras_filtradas)} regras. Use o filtro acima para localizar uma regra específica.")
     else:
-        st.info("Nenhuma amarração cadastrada no momento. Adicione sua primeira regra abaixo.")
+        st.info("Nenhuma amarração cadastrada no momento. Adicione sua primeira regra abaixo ou importe uma tabela de clientes.")
 
     st.markdown("<hr class='divider'>", unsafe_allow_html=True)
     st.markdown("<p style='font-weight:700;font-size:0.9rem;color:#f1f5f9;margin-bottom:10px;'>➕ Adicionar Nova Amarração</p>", unsafe_allow_html=True)
 
-    acol1, acol2, acol3, acol4 = st.columns([4, 2, 2, 1], gap="small")
+    acol1, acol2, acol3, acol4, acol5 = st.columns([3, 2.5, 1.5, 1.5, 1], gap="small")
     with acol1:
-        novo_padrao = st.text_input("Palavra-chave ou texto no extrato", placeholder="Ex: TARIFA BANCARIA", key="nova_padrao")
+        novo_padrao = st.text_input("Palavra-chave ou CPF/CNPJ", placeholder="Ex: 42707567000223 ou TARIFA", key="nova_padrao")
     with acol2:
-        novo_debito = st.text_input("Conta Débito", placeholder="6.2.5", key="nova_debito")
+        novo_cliente = st.text_input("Cliente (opcional)", placeholder="Ex: WF Vinhos LTDA", key="novo_cliente")
     with acol3:
-        novo_credito = st.text_input("Conta Crédito", placeholder="1.1.1", key="nova_credito")
+        novo_debito = st.text_input("Conta Débito", placeholder="1", key="nova_debito")
     with acol4:
+        novo_credito = st.text_input("Conta Crédito", placeholder="34275", key="nova_credito")
+    with acol5:
         st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
         if st.button("Salvar", key="add_rule", use_container_width=True):
             if novo_padrao and novo_debito and novo_credito:
@@ -1409,11 +1525,46 @@ with tab_amarracoes:
                     "padrao": novo_padrao.upper().strip(),
                     "conta_debito": novo_debito.strip(),
                     "conta_credito": novo_credito.strip(),
+                    "cliente": novo_cliente.strip(),
                 })
                 st.success(f"✅ Regra '{novo_padrao.upper()}' adicionada!")
                 st.rerun()
             else:
-                st.warning("Preencha todos os campos da amarração.")
+                st.warning("Preencha Padrão, Conta Débito e Conta Crédito.")
+
+    st.markdown("<hr class='divider'>", unsafe_allow_html=True)
+    st.markdown("<p style='font-weight:700;font-size:0.9rem;color:#f1f5f9;margin-bottom:6px;'>📥 Importar Tabela de Clientes em Lote (CSV / Excel)</p>", unsafe_allow_html=True)
+    st.caption("Suba sua tabela De-Para (ex.: `CPF/CNPJ, Cliente, Conta Crédito` ou com cabeçalho) para classificar borderôs automaticamente sem planilha intermediária.")
+
+    icol1, icol2, icol3 = st.columns([3, 1.5, 1.5], gap="small")
+    with icol1:
+        arq_clientes = st.file_uploader(
+            "Arquivo CSV ou XLSX de clientes",
+            type=["csv", "xlsx"],
+            key="upload_tabela_clientes",
+            label_visibility="collapsed",
+        )
+    with icol2:
+        deb_lote = st.text_input("Conta Débito padrão", value="1", key="debito_lote_clientes")
+    with icol3:
+        st.markdown("<div style='height:4px'></div>", unsafe_allow_html=True)
+        if st.button("Importar Tabela", key="btn_importar_lote", use_container_width=True):
+            if not arq_clientes:
+                st.warning("Selecione um arquivo .csv ou .xlsx primeiro.")
+            else:
+                novas = _importar_regras_tabela(arq_clientes, debito_padrao=deb_lote or "1")
+                if novas:
+                    existentes = {r.get("padrao", "").upper() for r in st.session_state.amarracoes}
+                    adicionadas = 0
+                    for r in novas:
+                        if r["padrao"] not in existentes:
+                            st.session_state.amarracoes.append(r)
+                            existentes.add(r["padrao"])
+                            adicionadas += 1
+                    st.success(f"✅ {adicionadas} regra(s) importada(s) com sucesso ({len(novas) - adicionadas} duplicada(s) ignorada(s)).")
+                    st.rerun()
+                else:
+                    st.warning("Nenhuma regra válida encontrada no arquivo. Verifique as colunas (CPF/CNPJ, Cliente, Conta).")
 
     with st.expander("💡 Dica de Especialista: Como montar amarrações de alta precisão"):
         st.markdown("""

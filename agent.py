@@ -575,13 +575,18 @@ def gerar_pdf_relatorio(dados: list, caminho_saida: str, titulo: str = "Espelho 
     return caminho_saida
 
 
-@tool
-def salvar_excel(dados_json: str, caminho_saida: str, titulo_planilha: str = "Dados Extraídos") -> str:
+def _salvar_arquivos_core(
+    dados_json: str,
+    caminho_saida: str,
+    titulo_planilha: str = "Dados Extraídos",
+    amarracoes: list | None = None,
+) -> str:
     """
     Salva os dados extraídos em Excel (.xlsx) e gera simultaneamente:
-    - .txt Layout Alterdata / WCont
+    - .txt Layout Alterdata / C3 (delimitado por ';')
     - .xlsm Planilha Alterdata
     - .pdf Espelho de Conferência
+    Aplicando as amarrações determinísticas (por texto ou CPF/CNPJ) antes da exportação.
     """
     try:
         dados = json.loads(dados_json)
@@ -602,6 +607,9 @@ def salvar_excel(dados_json: str, caminho_saida: str, titulo_planilha: str = "Da
     dados = [d for d in dados if isinstance(d, dict)]
     if not dados:
         return "ERRO: Nenhum registro válido."
+
+    if amarracoes:
+        dados = _aplicar_amarracoes(dados, amarracoes)
 
     try:
         wb = openpyxl.Workbook()
@@ -711,6 +719,17 @@ def salvar_excel(dados_json: str, caminho_saida: str, titulo_planilha: str = "Da
         return f"ERRO ao salvar arquivos: {e}"
 
 
+@tool
+def salvar_excel(dados_json: str, caminho_saida: str, titulo_planilha: str = "Dados Extraídos") -> str:
+    """
+    Salva os dados extraídos em Excel (.xlsx) e gera simultaneamente:
+    - .txt Layout Alterdata / C3
+    - .xlsm Planilha Alterdata
+    - .pdf Espelho de Conferência
+    """
+    return _salvar_arquivos_core(dados_json, caminho_saida, titulo_planilha)
+
+
 # ──────────────────────────────────────────────
 # CRIAÇÃO DO AGENTE
 # ──────────────────────────────────────────────
@@ -745,17 +764,26 @@ Foque em extrair exatamente esses campos. Se não encontrar, use string vazia ""
 
     amarracoes_instrucao = ""
     if amarracoes:
-        regras_txt = "\n".join(
-            f"  - Se a descrição contiver '{r['padrao']}' → Conta Débito: {r['conta_debito']} | Conta Crédito: {r['conta_credito']}"
-            for r in amarracoes
-        )
-        amarracoes_instrucao = f"""
+        if len(amarracoes) <= 30:
+            regras_txt = "\n".join(
+                f"  - Padrão/CPF-CNPJ '{r['padrao']}' → Conta Débito: {r.get('conta_debito', '')} | Conta Crédito: {r.get('conta_credito', '')}"
+                + (f" | Cliente: {r['cliente']}" if r.get("cliente") else "")
+                for r in amarracoes
+            )
+            amarracoes_instrucao = f"""
 REGRAS DE CLASSIFICAÇÃO (AMARRAÇÕES) DO ESCRITÓRIO:
 {regras_txt}
 
-Para cada lançamento, verifique se a descrição/histórico contém algum dos padrões acima
-e preencha automaticamente as contas débito e crédito correspondentes.
+Para cada lançamento, verifique se a descrição/histórico ou o CPF/CNPJ corresponde a algum padrão acima
+e preencha automaticamente as contas débito, crédito e cliente correspondentes.
 Se não houver correspondência, deixe conta_debito e conta_credito como string vazia "".
+"""
+        else:
+            amarracoes_instrucao = f"""
+REGRAS DE CLASSIFICAÇÃO (AMARRAÇÕES) DO ESCRITÓRIO:
+Existem {len(amarracoes)} regras/clientes cadastrados no sistema (incluindo mapeamento por CPF/CNPJ e texto).
+As contas e nomes de clientes serão vinculados AUTOMATICAMENTE ao chamar `salvar_excel`.
+Portanto, foque em extrair com precisão os campos `cpf_cnpj`, `historico`, `numero_documento`, `valor` e `data` de cada lançamento/parcela.
 """
 
     instrucoes = f"""Você é um agente especialista em análise e classificação de documentos contábeis e fiscais brasileiros.
@@ -793,9 +821,27 @@ Após salvar, informe:
 - Número de lançamentos classificados automaticamente vs. exceções
 """
 
+    if amarracoes:
+        @tool
+        def salvar_excel_classificado(
+            dados_json: str,
+            caminho_saida: str,
+            titulo_planilha: str = "Dados Extraídos",
+        ) -> str:
+            """
+            Salva os dados extraídos em Excel (.xlsx) e gera .txt, .xlsm e .pdf,
+            aplicando automaticamente todas as regras de classificação/clientes cadastradas.
+            """
+            return _salvar_arquivos_core(dados_json, caminho_saida, titulo_planilha, amarracoes=amarracoes)
+
+        salvar_excel_classificado.name = "salvar_excel"
+        ferramenta_salvar = salvar_excel_classificado
+    else:
+        ferramenta_salvar = salvar_excel
+
     return Agent(
         model=model,
-        tools=[extrair_texto_pdf, identificar_tipo_documento, salvar_excel],
+        tools=[extrair_texto_pdf, identificar_tipo_documento, ferramenta_salvar],
         instructions=instrucoes,
         markdown=True,
     )
